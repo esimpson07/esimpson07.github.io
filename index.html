@@ -280,7 +280,7 @@ function chipsInit(sel,set,onchange){
 }
 
 // ---------- PRACTICE ----------
-const P={src:'bank',pool:'all',cats:new Set(CATS.map(c=>c.k)),queue:[],cur:null,pres:null,answered:false,sess:{n:0,c:0,streak:0,best:0,cats:{}}};
+const P={src:'bank',pool:'all',cats:new Set(CATS.map(c=>c.k)),queue:[],retry:[],count:0,curRetry:null,cur:null,pres:null,answered:false,sess:{n:0,c:0,streak:0,best:0,cats:{}}};
 segInit('#pSrc',v=>{P.src=v;resetQueue();nextP();});
 segInit('#pPool',v=>{P.pool=v;resetQueue();nextP();});
 function pChips(){ chipsInit('#pCats',P.cats,()=>{resetQueue();nextP();}); }
@@ -293,7 +293,7 @@ $('#pWeak').onclick=e=>{e.preventDefault();
   seen.sort((a,b)=>acc[a.k].p-acc[b.k].p);
   P.cats=new Set(seen.slice(0,Math.max(3,seen.filter(c=>acc[c.k].p<80).length)).map(c=>c.k).slice(0,5));
   pChips();resetQueue();nextP();};
-$('#pReset').onclick=()=>{P.sess={n:0,c:0,streak:0,best:0,cats:{}};renderSess();};
+$('#pReset').onclick=()=>{P.sess={n:0,c:0,streak:0,best:0,cats:{}};P.retry=[];renderSess();};
 function pPool(){
   let base=P.src==='bank'?BANK:P.src==='guide'?GUIDE_MC:[...BANK,...GUIDE_MC];
   base=base.filter(q=>P.cats.has(q.c));
@@ -302,13 +302,29 @@ function pPool(){
   return base;
 }
 function resetQueue(){ P.queue=shuffle(pPool()); }
+function retryOk(q){ return P.cats.has(q.c)&&(P.src==='both'||(P.src==='bank')===(q.src==='bank')); }
 function nextP(){
+  P.count++;
+  P.retry=P.retry.filter(r=>retryOk(r.q));
+  const due=P.retry.filter(r=>r.due<=P.count).sort((a,b)=>a.due-b.due)[0];
+  if(due){
+    P.retry.splice(P.retry.indexOf(due),1);
+    P.queue=P.queue.filter(q=>q.id!==due.q.id);
+    P.cur=due.q; P.curRetry=due; P.pres=present(P.cur,P.cur.src==='bank'); P.answered=false; renderP(); return;
+  }
+  P.curRetry=null;
   if(!P.queue.length) resetQueue();
+  if(!P.queue.length&&P.retry.length){ // nothing else left: bring the next miss forward
+    const r=P.retry.sort((a,b)=>a.due-b.due).shift();
+    P.cur=r.q; P.curRetry=r; P.pres=present(P.cur,P.cur.src==='bank'); P.answered=false; renderP(); return;
+  }
   if(!P.queue.length){
     const msg=P.pool==='missed'?'No missed questions in these categories. Nice work!':P.pool==='unseen'?'You have seen every question in these categories.':'Pick at least one category.';
     $('#pCard').innerHTML=`<p class="muted">${msg}</p>`; P.cur=null; return;
   }
-  P.cur=P.queue.pop(); P.pres=present(P.cur,P.cur.src==='bank'); P.answered=false; renderP();
+  const pending=new Set(P.retry.map(r=>r.q.id));
+  let i=P.queue.length-1; while(i>0&&pending.has(P.queue[i].id)) i--;
+  P.cur=P.queue.splice(i,1)[0]; P.pres=present(P.cur,P.cur.src==='bank'); P.answered=false; renderP();
 }
 function optHTML(q,pres,state){ // state: {chosen, reveal}
   return pres.order.map((oi,pos)=>{
@@ -328,7 +344,8 @@ function qHead(q){
 }
 function renderP(){
   const q=P.cur, st={chosen:P.chosen, reveal:P.answered, lock:P.answered};
-  $('#pCard').innerHTML = qHead(q)+`<div class="q">${esc(q.q)}</div><div class="opts">${optHTML(q,P.pres,st)}</div>`+
+  const rt=P.curRetry?`<div class="fb bad" style="margin:0 0 10px;padding:8px 12px"><b>↻ Retry.</b> You got this one wrong ${P.count-P.curRetry.at} questions ago${P.curRetry.misses>1?' ('+P.curRetry.misses+' misses so far)':''}.</div>`:'';
+  $('#pCard').innerHTML = rt+qHead(q)+`<div class="q">${esc(q.q)}</div><div class="opts">${optHTML(q,P.pres,st)}</div>`+
     (P.answered?fbHTML(q,P.chosen===P.pres.correct)+`<div class="row" style="margin-top:14px"><button class="btn" id="pNext">Next question →</button></div>`:'');
   $('#pCard').querySelectorAll('.opt').forEach(b=>b.onclick=()=>answerP(+b.dataset.pos));
   if(P.answered) $('#pNext').onclick=nextP;
@@ -338,13 +355,14 @@ function answerP(pos){
   if(P.answered||!P.cur) return;
   P.chosen=pos; P.answered=true; const ok=pos===P.pres.correct;
   record(P.cur.id,ok);
+  if(!ok){ const m=(P.curRetry?P.curRetry.misses:0)+1; P.retry.push({q:P.cur,at:P.count,due:P.count+8+Math.floor(Math.random()*5),misses:m}); }
   const s=P.sess; s.n++; if(ok){s.c++;s.streak++;s.best=Math.max(s.best,s.streak);} else s.streak=0;
   const c=s.cats[P.cur.c]||(s.cats[P.cur.c]={n:0,c:0}); c.n++; if(ok) c.c++;
   renderP();
 }
 function renderSess(){
   const s=P.sess;
-  $('#pSess').innerHTML=`<div class="stat"><div class="v">${s.n?pct(s.c,s.n)+'%':'–'}</div><div class="k">${s.c}/${s.n} correct</div></div><div class="stat"><div class="v">${s.streak}</div><div class="k">streak (best ${s.best})</div></div>`;
+  $('#pSess').innerHTML=`<div class="stat"><div class="v">${s.n?pct(s.c,s.n)+'%':'–'}</div><div class="k">${s.c}/${s.n} correct</div></div><div class="stat"><div class="v">${s.streak}</div><div class="k">streak (best ${s.best})</div></div>`+(P.retry.length?`<div class="stat"><div class="v">${P.retry.length}</div><div class="k">miss${P.retry.length>1?'es':''} coming back</div></div>`:'');
   const rows=CATS.filter(c=>s.cats[c.k]).map(c=>{const x=s.cats[c.k],p=pct(x.c,x.n);return `<tr><td>${esc(c.label)}</td><td style="width:90px">${bar(p)}</td><td class="small">${x.c}/${x.n}</td></tr>`;}).join('');
   $('#pSessCats').innerHTML=rows?`<table>${rows}</table>`:'<p class="small muted">Category results show up here as you answer.</p>';
 }
