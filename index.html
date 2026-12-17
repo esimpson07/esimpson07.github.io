@@ -84,6 +84,21 @@ label.sw{display:flex;align-items:center;gap:8px;cursor:pointer}
 .kbd{font:12px ui-monospace,monospace;border:1px solid var(--line);border-radius:4px;padding:0 5px}
 .gq{border-top:1px solid var(--line);padding:16px 0}
 .gq:first-child{border-top:0}
+.ai{margin-top:12px}
+.ai-box{border:1px solid var(--line);border-radius:10px;padding:10px 12px;max-height:520px;overflow:auto}
+.ai-h{display:flex;justify-content:space-between;font-size:12px;color:var(--muted);font-weight:600;margin-bottom:6px}
+.ai-b{padding:6px 0 6px 10px;border-left:3px solid var(--gold-d);margin:6px 0;font-size:15px}
+.ai-b p{margin:0 0 8px} .ai-b p:last-child{margin:0} .ai-b ul,.ai-b ol{margin:0 0 8px;padding-left:20px}
+.ai-b code{font:13px ui-monospace,monospace;background:var(--sel);padding:0 4px;border-radius:4px}
+.ai-u{background:var(--sel);border-radius:10px;padding:7px 11px;margin:8px 0 8px 40px;font-size:15px;white-space:pre-wrap}
+.ai-in{display:flex;gap:8px;margin-top:8px;position:sticky;bottom:-10px;background:var(--card);padding:6px 0}
+.ai-in input{flex:1}
+.ai-err{color:var(--bad);margin:6px 0}
+.ok-t{color:var(--ok)} .bad-t{color:var(--bad)}
+.btn.small{padding:6px 12px;font-size:14px}
+select{padding:8px;border:1px solid var(--line);border-radius:8px;font:inherit;background:var(--card);color:var(--ink);max-width:100%}
+#aiBtn{background:none;border:1px solid #555;color:#ddd;border-radius:999px;padding:4px 12px;font:inherit;font-size:13px;cursor:pointer;display:inline-flex;align-items:center;gap:6px}
+#aiDot{width:8px;height:8px;border-radius:50%;background:#888;display:inline-block}
 .ans-reveal{margin-top:8px;padding:10px 12px;border-radius:8px;background:var(--ok-bg);border-left:4px solid var(--ok)}
 </style>
 </head>
@@ -92,7 +107,7 @@ label.sw{display:flex;align-items:center;gap:8px;cursor:pointer}
   <div class="wrap">
     <div class="top">
       <div class="brand">COM 204 <span>Final Study Tool</span></div>
-      <div class="meta" id="hdrMeta"></div>
+      <div class="row"><div class="meta" id="hdrMeta"></div><button id="aiBtn" title="LM Studio settings"><span id="aiDot"></span>LM Studio</button></div>
     </div>
     <nav id="nav">
       <button data-v="practice" class="on">Practice</button>
@@ -103,6 +118,16 @@ label.sw{display:flex;align-items:center;gap:8px;cursor:pointer}
   </div>
 </header>
 <main class="wrap">
+<div class="card hide" id="aiSettings">
+  <div class="row" style="justify-content:space-between"><h2 style="margin:0">LM Studio</h2><a href="#" id="aiClose" class="small" onclick="return false">close</a></div>
+  <p class="small muted" style="margin-top:6px">Powers the "Why this answer?" button. In LM Studio, open the Developer tab, start the server, and turn on <b>Enable CORS</b> in its settings. Everything stays on your computer.</p>
+  <div class="row" style="margin-top:8px">
+    <label class="small muted" style="width:70px">Server</label><input type="text" id="aiUrl" style="max-width:300px" placeholder="http://localhost:1234">
+    <button class="btn ghost small" id="aiTest">Connect</button>
+  </div>
+  <div class="row" style="margin-top:8px"><label class="small muted" style="width:70px">Model</label><select id="aiModel"><option value="">Auto (loaded model)</option></select></div>
+  <div id="aiStatus" class="small muted" style="margin-top:10px"></div>
+</div>
 
 <!-- PRACTICE -->
 <section id="v-practice">
@@ -263,6 +288,165 @@ function catLabel(k){ return CAT[k]?CAT[k].label:k; }
 function guideWeight(){ const w={}; GUIDE.forEach(q=>w[q.c]=(w[q.c]||0)+1); return w; }
 const GW=guideWeight();
 
+// ---------- LM STUDIO ----------
+const AIKEY='com204_ai_v1';
+const AI={url:'http://localhost:1234',model:'',chats:{},ctx:{},auto:null};
+try{ const s=JSON.parse(localStorage.getItem(AIKEY)||'null'); if(s){ AI.url=s.url||AI.url; AI.model=s.model||''; } }catch(e){}
+function aiSave(){ try{ localStorage.setItem(AIKEY,JSON.stringify({url:AI.url,model:AI.model})); }catch(e){} }
+function aiBase(){ return AI.url.replace(/\/+$/,'').replace(/\/v1$/,''); }
+function aiStatus(msg,cls){ const el=$('#aiStatus'); el.textContent=msg; el.className='small '+(cls||'muted'); }
+function aiDot(state){ $('#aiDot').style.background=state==='ok'?'var(--ok)':state==='bad'?'var(--bad)':'#888'; }
+async function aiModels(){
+  const base=aiBase(); let list=[];
+  try{ // LM Studio's own API says which models are loaded
+    const r=await fetch(base+'/api/v0/models'); if(r.ok){ const j=await r.json();
+      list=(j.data||[]).filter(m=>m.type!=='embeddings').map(m=>({id:m.id,loaded:m.state==='loaded'})); }
+  }catch(e){}
+  if(!list.length){ const r=await fetch(base+'/v1/models'); if(!r.ok) throw new Error('HTTP '+r.status);
+    const j=await r.json(); list=(j.data||[]).filter(m=>!/embed/i.test(m.id)).map(m=>({id:m.id,loaded:false})); }
+  return list;
+}
+async function aiRefresh(){
+  aiStatus('Connecting…'); aiDot('');
+  try{
+    const list=await aiModels();
+    const sel=$('#aiModel');
+    sel.innerHTML=`<option value="">Auto (loaded model)</option>`+list.map(m=>`<option value="${esc(m.id)}">${esc(m.id)}${m.loaded?' · loaded':''}</option>`).join('');
+    sel.value=list.some(m=>m.id===AI.model)?AI.model:'';
+    const loaded=list.find(m=>m.loaded); AI.auto=(loaded||list[0]||{}).id||null;
+    if(!list.length){ aiStatus('Connected, but LM Studio has no models. Download one first.','bad-t'); aiDot('bad'); return false; }
+    aiStatus(`Connected · ${list.length} model${list.length>1?'s':''}${loaded?' · '+loaded.id+' is loaded':''}`,'ok-t'); aiDot('ok'); return true;
+  }catch(e){ aiStatus(aiErrText(e),'bad-t'); aiDot('bad'); return false; }
+}
+function aiErrText(e){
+  if(e&&e.name==='TypeError') return `Can't reach LM Studio at ${aiBase()}. In LM Studio, open the Developer tab, start the server, and turn on "Enable CORS".`;
+  return 'LM Studio error: '+(e&&e.message||e);
+}
+$('#aiBtn').onclick=()=>{ const c=$('#aiSettings'); c.classList.toggle('hide'); if(!c.classList.contains('hide')){ $('#aiUrl').value=AI.url; aiRefresh(); } };
+$('#aiClose').onclick=e=>{e.preventDefault();$('#aiSettings').classList.add('hide');};
+$('#aiUrl').onchange=()=>{ AI.url=$('#aiUrl').value.trim()||'http://localhost:1234'; aiSave(); aiRefresh(); };
+$('#aiTest').onclick=()=>{ AI.url=$('#aiUrl').value.trim()||'http://localhost:1234'; aiSave(); aiRefresh(); };
+$('#aiModel').onchange=()=>{ AI.model=$('#aiModel').value; aiSave(); };
+
+function md(t){ // small markdown renderer for model replies
+  const inl=s=>esc(s).replace(/`([^`]+)`/g,'<code>$1</code>').replace(/\*\*([^*]+)\*\*/g,'<b>$1</b>').replace(/(^|[^*])\*([^*\n]+)\*/g,'$1<i>$2</i>');
+  return t.trim().split(/\n{2,}/).map(block=>{
+    const lines=block.split('\n');
+    if(lines.every(l=>/^\s*([-*•]|\d+[.)])\s+/.test(l))){
+      const ol=/^\s*\d/.test(lines[0]);
+      return `<${ol?'ol':'ul'}>${lines.map(l=>'<li>'+inl(l.replace(/^\s*([-*•]|\d+[.)])\s+/,''))+'</li>').join('')}</${ol?'ol':'ul'}>`;
+    }
+    return '<p>'+lines.map(l=>/^#{1,6}\s/.test(l)?'<b>'+inl(l.replace(/^#+\s/,''))+'</b>':inl(l)).join('<br>')+'</p>';
+  }).join('');
+}
+function stripThink(s){ return s.replace(/<think>[\s\S]*?(<\/think>|$)/g,'').replace(/^\s+/,''); }
+
+// a slot under an answered question; key = question + the answer the student picked
+function aiSlot(q,pres,chosenPos){
+  const chosen=chosenPos===null||chosenPos===undefined?null:pres.order[chosenPos];
+  const key=q.id+'|'+chosen;
+  AI.ctx[key]={q,pres,chosen};
+  return `<div class="ai" data-ai="${key}"></div>`;
+}
+function mountAI(root){ (root||document).querySelectorAll('.ai[data-ai]').forEach(el=>renderAI(el.dataset.ai)); }
+function renderAI(key){
+  const els=document.querySelectorAll(`.ai[data-ai="${key}"]`); if(!els.length) return;
+  const c=AI.chats[key], ctx=AI.ctx[key];
+  let h;
+  if(!c){
+    h=`<button class="btn ghost small ai-ask">💬 Why this answer?</button>`;
+  } else {
+    const msgs=c.msgs.filter(m=>!m.hidden).map(m=>m.role==='user'?`<div class="ai-u">${esc(m.content)}</div>`:`<div class="ai-b">${md(m.content)}</div>`).join('');
+    const live=c.busy?`<div class="ai-b">${c.live?md(c.live):`<span class="muted">${c.thinking?'Thinking…':'Asking LM Studio…'}</span>`}</div>`:'';
+    h=`<div class="ai-box"><div class="ai-h"><span>💬 LM Studio${c.model?' · '+esc(c.model):''}</span><a href="#" class="ai-clear small">clear</a></div>${msgs}${live}`+
+      (c.err?`<div class="ai-err small">${esc(c.err)} <a href="#" class="ai-retry">Try again</a></div>`:'')+
+      `<div class="ai-in"><input type="text" class="ai-q" placeholder="Ask a follow-up…" value="${esc(c.draft||'')}" ${c.busy?'disabled':''}>`+
+      (c.busy?`<button class="btn ghost small ai-stop">Stop</button>`:`<button class="btn small ai-send">Ask</button>`)+`</div></div>`;
+  }
+  els.forEach(el=>{
+    el.innerHTML=h;
+    const a=el.querySelector('.ai-ask'); if(a) a.onclick=()=>aiStart(key);
+    const inp=el.querySelector('.ai-q');
+    if(inp){ inp.oninput=()=>{c.draft=inp.value;}; inp.onkeydown=e=>{ if(e.key==='Enter'){e.preventDefault();aiFollow(key);} }; }
+    const s=el.querySelector('.ai-send'); if(s) s.onclick=()=>aiFollow(key);
+    const st=el.querySelector('.ai-stop'); if(st) st.onclick=()=>c.ctrl&&c.ctrl.abort();
+    const cl=el.querySelector('.ai-clear'); if(cl) cl.onclick=e=>{e.preventDefault(); if(c.ctrl) c.ctrl.abort(); delete AI.chats[key]; renderAI(key);};
+    const rt=el.querySelector('.ai-retry'); if(rt) rt.onclick=e=>{e.preventDefault(); c.err=null; aiRun(key);};
+    const box=el.querySelector('.ai-box'); if(box&&c&&c.busy) box.scrollTop=box.scrollHeight;
+  });
+}
+function aiPrompt(ctx){
+  const {q,pres,chosen}=ctx;
+  const letter=oi=>L[pres.order.indexOf(oi)];
+  const opts=pres.order.map((oi,pos)=>`${L[pos]}. ${q.o[oi]}`).join('\n');
+  const key=`${letter(q.a)}. ${q.o[q.a]}`;
+  let pick, task;
+  if(chosen===null){ pick='The student left this question blank.'; task=`Explain why ${letter(q.a)} is the answer and why each other option is wrong.`; }
+  else if(chosen===q.a){ pick=`The student chose ${letter(q.a)}, which is correct.`; task=`Explain why ${letter(q.a)} is right and why each of the other options is wrong, so the student understands it and doesn't just recognize it.`; }
+  else { const mine=`${letter(chosen)}. ${q.o[chosen]}`; pick=`The student chose ${mine}\nThat answer is wrong.`; task=`Explain why the answer is ${letter(q.a)} and not ${letter(chosen)}. Start with what makes ${letter(chosen)} tempting and where it goes wrong, then explain the concept that makes ${letter(q.a)} right.`; }
+  return `Category: ${catLabel(q.c)}${q.src==='guide'?' (official study guide question #'+q.n+')':''}
+
+Question: ${q.q}
+
+Options:
+${opts}
+
+Answer key: ${key}
+Key's explanation: ${q.e}
+${q.chk?'Note: the student flagged this key answer as a judgment call to check against recitation.\n':''}
+${pick}
+
+${task} If you think the answer key is actually wrong, say so plainly at the end and explain why.`;
+}
+const AI_SYS=`You are a tutor helping a Purdue student study for the COM 204 final exam (Fall 2026, Prof. Josh Boyd). It is a communication course; exam topics include: ${CATS.map(c=>c.label).join('; ')}. The exam is multiple choice. Answer in plain language, use the course's terms, and keep replies short (about 150 words) unless the student asks for more. For follow-up questions, stay on this question and the concepts behind it.`;
+function aiStart(key){
+  AI.chats[key]={msgs:[{role:'user',content:aiPrompt(AI.ctx[key]),hidden:true}],busy:false,draft:''};
+  aiRun(key);
+}
+function aiFollow(key){
+  const c=AI.chats[key]; if(!c||c.busy) return;
+  const t=(c.draft||'').trim(); if(!t) return;
+  c.msgs.push({role:'user',content:t}); c.draft=''; aiRun(key);
+}
+async function aiRun(key){
+  const c=AI.chats[key]; c.busy=true; c.live=''; c.raw=''; c.err=null; c.thinking=false; renderAI(key);
+  c.ctrl=new AbortController();
+  let pending=false; const paint=()=>{ if(pending) return; pending=true; requestAnimationFrame(()=>{pending=false; renderAI(key);}); };
+  try{
+    let model=AI.model||AI.auto;
+    if(!model){ await aiModels().then(l=>{ const m=l.find(x=>x.loaded)||l[0]; model=AI.auto=m&&m.id; }); }
+    if(!model) throw new Error('LM Studio has no models available. Download and load one first.');
+    c.model=model;
+    const r=await fetch(aiBase()+'/v1/chat/completions',{method:'POST',headers:{'Content-Type':'application/json'},signal:c.ctrl.signal,
+      body:JSON.stringify({model,temperature:0.3,stream:true,messages:[{role:'system',content:AI_SYS},...c.msgs.map(m=>({role:m.role,content:m.content}))]})});
+    if(!r.ok){ let t=''; try{ const j=await r.json(); t=(j.error&&(j.error.message||j.error))||''; }catch(e){} throw new Error(`HTTP ${r.status}${t?': '+t:''}`); }
+    const rd=r.body.getReader(), dec=new TextDecoder(); let buf='';
+    while(true){
+      const {done,value}=await rd.read(); if(done) break;
+      buf+=dec.decode(value,{stream:true});
+      let i; while((i=buf.indexOf('\n'))>=0){
+        const line=buf.slice(0,i).trim(); buf=buf.slice(i+1);
+        if(!line.startsWith('data:')) continue;
+        const d=line.slice(5).trim(); if(d==='[DONE]') continue;
+        try{ const j=JSON.parse(d), dl=(j.choices&&j.choices[0]&&j.choices[0].delta)||{};
+          if(dl.reasoning_content||dl.reasoning) c.thinking=true;
+          if(dl.content){ c.raw+=dl.content; c.live=stripThink(c.raw); if(!c.live&&/<think>/.test(c.raw)) c.thinking=true; }
+        }catch(e){}
+      }
+      paint();
+    }
+    const out=stripThink(c.raw).trim();
+    if(out) c.msgs.push({role:'assistant',content:out}); else c.err='The model returned an empty reply.';
+  }catch(e){
+    const out=stripThink(c.raw||'').trim();
+    if(e.name==='AbortError'){ if(out) c.msgs.push({role:'assistant',content:out+' …(stopped)'}); }
+    else { if(out) c.msgs.push({role:'assistant',content:out}); c.err=aiErrText(e); aiDot('bad'); }
+  }
+  if(!c.err&&c.msgs.length&&c.msgs[c.msgs.length-1].role==='assistant') aiDot('ok');
+  c.busy=false; c.live=''; c.ctrl=null; renderAI(key);
+}
+
+
 // ---------- nav ----------
 document.querySelectorAll('#nav button').forEach(b=>b.onclick=()=>show(b.dataset.v));
 function show(v){
@@ -346,9 +530,10 @@ function renderP(){
   const q=P.cur, st={chosen:P.chosen, reveal:P.answered, lock:P.answered};
   const rt=P.curRetry?`<div class="fb bad" style="margin:0 0 10px;padding:8px 12px"><b>↻ Retry.</b> You got this one wrong ${P.count-P.curRetry.at} questions ago${P.curRetry.misses>1?' ('+P.curRetry.misses+' misses so far)':''}.</div>`:'';
   $('#pCard').innerHTML = rt+qHead(q)+`<div class="q">${esc(q.q)}</div><div class="opts">${optHTML(q,P.pres,st)}</div>`+
-    (P.answered?fbHTML(q,P.chosen===P.pres.correct)+`<div class="row" style="margin-top:14px"><button class="btn" id="pNext">Next question →</button></div>`:'');
+    (P.answered?fbHTML(q,P.chosen===P.pres.correct)+aiSlot(q,P.pres,P.chosen)+`<div class="row" style="margin-top:14px"><button class="btn" id="pNext">Next question →</button></div>`:'');
   $('#pCard').querySelectorAll('.opt').forEach(b=>b.onclick=()=>answerP(+b.dataset.pos));
   if(P.answered) $('#pNext').onclick=nextP;
+  mountAI($('#pCard'));
   renderSess();
 }
 function answerP(pos){
@@ -423,11 +608,12 @@ function renderT(){
   const reveal=T.fb&&it.locked;
   $('#tCard').innerHTML=`<div class="row" style="justify-content:space-between">${qHead(q)}<button class="btn ghost small" id="tFlag">${it.flag?'★ Flagged':'☆ Flag'}</button></div>`+
     `<div class="q">${esc(q.q)}</div><div class="opts">${optHTML(q,it.pres,{chosen:it.chosen,reveal,lock:reveal})}</div>`+
-    (reveal?fbHTML(q,it.chosen===it.pres.correct):'')+
+    (reveal?fbHTML(q,it.chosen===it.pres.correct)+aiSlot(q,it.pres,it.chosen):'')+
     `<div class="row" style="margin-top:16px;justify-content:space-between"><button class="btn ghost" id="tPrev" ${T.i?'':'disabled'}>← Back</button><button class="btn" id="tNext">${T.i===T.items.length-1?'Review grid':'Next →'}</button></div>`;
   $('#tCard').querySelectorAll('.opt').forEach(b=>b.onclick=()=>answerT(+b.dataset.pos));
   $('#tPrev').onclick=()=>goT(T.i-1); $('#tNext').onclick=()=>goT(T.i+1);
   $('#tFlag').onclick=()=>{it.flag=!it.flag;renderT();};
+  mountAI($('#tCard'));
   $('#tGrid').innerHTML=T.items.map((x,i)=>{
     let c='cell'; if(x.chosen!==null) c+= (T.fb&&x.locked)?(x.chosen===x.pres.correct?' ok':' bad'):' ans';
     if(i===T.i) c+=' cur'; if(x.flag) c+=' flag'; return `<button class="${c}" data-i="${i}">${i+1}</button>`;}).join('');
@@ -462,7 +648,7 @@ function renderResults(filter){
   const list=R.items.map((x,i)=>({x,i})).filter(({x})=>filter==='all'||x.chosen!==x.pres.correct);
   const review=list.map(({x,i})=>{
     const ok=x.chosen===x.pres.correct;
-    return `<div class="item"><div class="small muted">#${i+1} · ${esc(catLabel(x.q.c))}${x.q.src==='guide'?' · Study guide #'+x.q.n:''}</div><div style="font-weight:600;margin:4px 0 8px">${esc(x.q.q)}</div><div class="opts">${optHTML(x.q,x.pres,{chosen:x.chosen,reveal:true,lock:true})}</div>${x.chosen===null?'<div class="small" style="color:var(--bad);margin-top:6px">Left blank</div>':''}<div class="small muted" style="margin-top:8px">${esc(x.q.e)}</div></div>`;}).join('');
+    return `<div class="item"><div class="small muted">#${i+1} · ${esc(catLabel(x.q.c))}${x.q.src==='guide'?' · Study guide #'+x.q.n:''}</div><div style="font-weight:600;margin:4px 0 8px">${esc(x.q.q)}</div><div class="opts">${optHTML(x.q,x.pres,{chosen:x.chosen,reveal:true,lock:true})}</div>${x.chosen===null?'<div class="small" style="color:var(--bad);margin-top:6px">Left blank</div>':''}<div class="small muted" style="margin-top:8px">${esc(x.q.e)}</div>${aiSlot(x.q,x.pres,x.chosen)}</div>`;}).join('');
   $('#tRes').innerHTML=`<div class="card"><div class="row" style="justify-content:space-between;align-items:flex-end">
       <div><div class="muted small">Your score</div><div class="big">${R.p}%</div><div class="muted">${R.c} of ${R.items.length} correct · ${fmt(R.time)}</div></div>
       <div style="text-align:right"><div class="muted small">5-point scale</div><div class="big" style="color:${barColor(R.p)}">${s5}</div><div class="small muted">5=95% · 4=85% · 3=75% · 2=65% · 1=55%</div></div></div>
@@ -477,6 +663,7 @@ function renderResults(filter){
     P.src=$('#tGuide')&&R.items.some(x=>x.q.src==='guide')?'both':'bank'; document.querySelectorAll('#pSrc button').forEach(b=>b.classList.toggle('on',b.dataset.v===P.src));
     P.cats=new Set(CATS.map(c=>c.k)); pChips(); resetQueue(); show('practice'); nextP(); };
   $('#rFilt').querySelectorAll('button').forEach(b=>b.onclick=()=>renderResults(b.dataset.v));
+  mountAI($('#tRes'));
   window.scrollTo(0,0);
 }
 function renderTestHist(){
